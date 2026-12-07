@@ -310,8 +310,9 @@ func (s *shaperImpl) SetScript(script language.Script) {
 var _ (shaping.FontmapScript) = (*shaperImpl)(nil)
 
 // shapeText invokes the text shaper and returns the raw text data in the shaper's native
-// format. It does not wrap lines.
-func (s *shaperImpl) shapeText(ppem fixed.Int26_6, lc system.Locale, txt []rune) []shaping.Output {
+// format. It does not wrap lines. A non-zero letterSpacing is added to the advance of
+// every glyph cluster.
+func (s *shaperImpl) shapeText(ppem, letterSpacing fixed.Int26_6, lc system.Locale, txt []rune) []shaping.Output {
 	lcfg := langConfig{
 		Language:  language.NewLanguage(lc.Language),
 		Direction: mapDirection(lc.Direction),
@@ -373,7 +374,26 @@ func (s *shaperImpl) shapeText(ppem fixed.Int26_6, lc system.Locale, txt []rune)
 			})
 		}
 	}
+	if letterSpacing != 0 {
+		for i := range s.outScratchBuf {
+			addLetterSpacing(&s.outScratchBuf[i], letterSpacing)
+		}
+	}
 	return s.outScratchBuf
+}
+
+// addLetterSpacing adds spacing to the advance of the last glyph of every
+// cluster in out. Glyph offsets are left alone, so the space follows each
+// cluster.
+func addLetterSpacing(out *shaping.Output, spacing fixed.Int26_6) {
+	for i := 0; i < len(out.Glyphs); {
+		n := max(out.Glyphs[i].GlyphCount, 1)
+		end := &out.Glyphs[min(i+n, len(out.Glyphs))-1]
+		end.Advance += spacing
+		end.XAdvance += spacing
+		i += n
+	}
+	out.RecomputeAdvance()
 }
 
 func wrapPolicyToGoText(p WrapPolicy) shaping.LineBreakPolicy {
@@ -415,10 +435,10 @@ func (s *shaperImpl) shapeAndWrapText(params Parameters, txt []rune) (_ []shapin
 		}
 		// We only permit a single run as the truncator, regardless of whether more were generated.
 		// Just use the first one.
-		wc.Truncator = s.shapeText(params.PxPerEm, params.Locale, []rune(params.Truncator))[0]
+		wc.Truncator = s.shapeText(params.PxPerEm, params.LetterSpacing, params.Locale, []rune(params.Truncator))[0]
 	}
 	// Wrap outputs into lines.
-	return s.wrapper.WrapParagraph(wc, params.MaxWidth, txt, shaping.NewSliceIterator(s.shapeText(params.PxPerEm, params.Locale, txt)))
+	return s.wrapper.WrapParagraph(wc, params.MaxWidth, txt, shaping.NewSliceIterator(s.shapeText(params.PxPerEm, params.LetterSpacing, params.Locale, txt)))
 }
 
 // replaceControlCharacters replaces problematic unicode

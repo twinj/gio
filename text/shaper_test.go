@@ -581,3 +581,66 @@ func TestShapeStringRuneAccounting(t *testing.T) {
 		})
 	}
 }
+
+// TestLetterSpacing checks that Parameters.LetterSpacing widens every glyph
+// cluster, and that line wrapping and glyph positions include it.
+func TestLetterSpacing(t *testing.T) {
+	ltrFace, _ := opentype.Parse(goregular.TTF)
+	shaper := NewShaper(NoSystemFonts(), WithCollection([]FontFace{{Face: ltrFace}}))
+	layout := func(txt string, spacing fixed.Int26_6, maxWidth int) (glyphs []Glyph, lines int) {
+		shaper.LayoutString(Parameters{
+			PxPerEm:       fixed.I(16),
+			MaxWidth:      maxWidth,
+			Locale:        english,
+			LetterSpacing: spacing,
+		}, txt)
+		for g, ok := shaper.NextGlyph(); ok; g, ok = shaper.NextGlyph() {
+			glyphs = append(glyphs, g)
+			if g.Flags&FlagLineBreak != 0 {
+				lines++
+			}
+		}
+		return glyphs, lines
+	}
+	for _, tc := range []struct {
+		name    string
+		txt     string
+		spacing fixed.Int26_6
+	}{
+		{name: "zero", txt: "Hello, world", spacing: 0},
+		{name: "positive", txt: "Hello, world", spacing: fixed.I(2)},
+		{name: "fractional", txt: "tracking", spacing: fixed.I(1) / 4},
+		{name: "negative", txt: "tracking", spacing: -fixed.I(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, _ := layout(tc.txt, 0, 1e6)
+			got, lines := layout(tc.txt, tc.spacing, 1e6)
+			if lines != 1 {
+				t.Fatalf("got %d lines, want 1", lines)
+			}
+			if len(got) != len(base) {
+				t.Fatalf("got %d glyphs, want %d", len(got), len(base))
+			}
+			for i := range got {
+				if want := base[i].Advance + tc.spacing; got[i].Advance != want {
+					t.Errorf("glyph %d: advance %v, want %v", i, got[i].Advance, want)
+				}
+				if want := base[i].X + fixed.Int26_6(i)*tc.spacing; got[i].X != want {
+					t.Errorf("glyph %d: x %v, want %v", i, got[i].X, want)
+				}
+			}
+		})
+	}
+	t.Run("wrapping", func(t *testing.T) {
+		const txt = "aaaa aaaa"
+		base, _ := layout(txt, 0, 1e6)
+		last := base[len(base)-1]
+		width := (last.X + last.Advance).Ceil()
+		if _, lines := layout(txt, 0, width); lines != 1 {
+			t.Fatalf("without spacing: got %d lines, want 1", lines)
+		}
+		if _, lines := layout(txt, fixed.I(2), width); lines != 2 {
+			t.Errorf("with spacing: got %d lines, want 2", lines)
+		}
+	})
+}

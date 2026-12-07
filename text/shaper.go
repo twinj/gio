@@ -73,6 +73,11 @@ type Parameters struct {
 	// should set LineHeightScale to 1.
 	LineHeight fixed.Int26_6
 
+	// LetterSpacing is extra space added after every glyph cluster, in pixels.
+	// It is included in glyph advances, so line wrapping, measured size and
+	// glyph positions all account for it. Negative values tighten the text.
+	LetterSpacing fixed.Int26_6
+
 	// forceTruncate controls whether the truncator string is inserted on the final line of
 	// text with a MaxLines. It is unexported because this behavior only makes sense for the
 	// shaper to control when it iterates paragraphs of text.
@@ -451,6 +456,7 @@ func (l *Shaper) layoutParagraph(params Parameters, asStr string) document {
 		str:             asStr,
 		lineHeight:      params.LineHeight,
 		lineHeightScale: params.LineHeightScale,
+		letterSpacing:   params.LetterSpacing,
 	}
 	if l, ok := l.layoutCache.Get(lk); ok {
 		return l
