@@ -996,6 +996,18 @@ func Decorated(enabled bool) Option {
 	}
 }
 
+// KeepButtons keeps the platform's window buttons (close, minimize and
+// zoom) visible on a window that is not Decorated, so the application can
+// draw its own title bar around them. The option is kept across later
+// options, so the buttons stay without being shown again.
+//
+// KeepButtons is supported on macOS; other platforms ignore it.
+func KeepButtons(enabled bool) Option {
+	return func(_ unit.Metric, cnf *Config) {
+		cnf.KeepButtons = enabled
+	}
+}
+
 // TopMost windows will be rendered above all other non-top-most windows.
 //
 // TopMost windows are supported on macOS, Windows.

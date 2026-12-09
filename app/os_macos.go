@@ -542,9 +542,14 @@ func (w *window) Configure(options []Option) {
 	C.setWindowTitlebarAppearsTransparent(window, barTrans)
 	C.setWindowTitleVisibility(window, titleVis)
 	C.setWindowStyleMask(window, mask)
-	C.setWindowStandardButtonHidden(window, C.NSWindowCloseButton, barTrans)
-	C.setWindowStandardButtonHidden(window, C.NSWindowMiniaturizeButton, barTrans)
-	C.setWindowStandardButtonHidden(window, C.NSWindowZoomButton, barTrans)
+	w.config.KeepButtons = cnf.KeepButtons
+	hideButtons := barTrans
+	if cnf.KeepButtons {
+		hideButtons = C.int(C.NO)
+	}
+	C.setWindowStandardButtonHidden(window, C.NSWindowCloseButton, hideButtons)
+	C.setWindowStandardButtonHidden(window, C.NSWindowMiniaturizeButton, hideButtons)
+	C.setWindowStandardButtonHidden(window, C.NSWindowZoomButton, hideButtons)
 	// When toggling the titlebar, the layer doesn't update its frame
 	// until the next resize. Force it.
 	C.resetLayerFrame(w.view)

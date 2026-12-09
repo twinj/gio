@@ -47,6 +47,9 @@ type Config struct {
 	Decorated bool
 	// TopMost windows render above all other non-top-most windows.
 	TopMost bool
+	// KeepButtons reports whether an undecorated window keeps the
+	// platform's window buttons visible.
+	KeepButtons bool
 	// Focused reports whether the window is focused.
 	Focused bool
 	// decoHeight is the height of the fallback decoration for platforms such
