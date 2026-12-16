@@ -4,6 +4,7 @@ package layout
 
 import (
 	"image"
+	"sync"
 
 	"gioui.org/op"
 )
@@ -32,6 +33,18 @@ type FlexChild struct {
 	weight float32
 
 	widget Widget
+}
+
+// flexScratch is the result of laying out one Flex child.
+type flexScratch struct {
+	call op.CallOp
+	dims Dimensions
+}
+
+// flexScratchPool holds scratch space for Flex layouts with more children
+// than fit on the stack.
+var flexScratchPool = sync.Pool{
+	New: func() any { return new([]flexScratch) },
 }
 
 // Spacing determine the spacing mode for a Flex.
@@ -100,14 +113,22 @@ func (f Flex) Layout(gtx Context, children ...FlexChild) Dimensions {
 	// in it. This produced a lot of object allocations. Now the scratch space
 	// is separate from children, and for cases len(children) <= 32, we will
 	// allocate the scratch space on the stack. For cases len(children) > 32,
-	// only the scratch space gets allocated from the heap, during append.
-	type scratchSpace struct {
-		call op.CallOp
-		dims Dimensions
+	// the scratch space is taken from a pool and returned after layout.
+	var scratchArray [32]flexScratch
+	var scratch []flexScratch
+	if len(children) <= len(scratchArray) {
+		scratch = scratchArray[:len(children)]
+	} else {
+		p := flexScratchPool.Get().(*[]flexScratch)
+		if cap(*p) < len(children) {
+			*p = make([]flexScratch, len(children))
+		}
+		scratch = (*p)[:len(children)]
+		defer func() {
+			clear(scratch)
+			flexScratchPool.Put(p)
+		}()
 	}
-	var scratchArray [32]scratchSpace
-	scratch := scratchArray[:0]
-	scratch = append(scratch, make([]scratchSpace, len(children))...)
 	// Lay out Rigid children.
 	for i, child := range children {
 		if child.flex {
