@@ -1492,3 +1492,24 @@ func TestPointerScrollDoesNotTrackPointer(t *testing.T) {
 			"the live pointer's last position is what determines it)", got, want)
 	}
 }
+
+func TestPointerStillHoverFrameAllocatesNothing(t *testing.T) {
+	handler1, handler2 := new(int), new(int)
+	var ops op.Ops
+	var r Router
+	frame := func() {
+		ops.Reset()
+		f1 := addPointerHandler(&r, &ops, handler1, image.Rect(0, 0, 100, 100))
+		f2 := addPointerHandler(&r, &ops, handler2, image.Rect(50, 50, 200, 200))
+		events(&r, -1, f1)
+		events(&r, -1, f2)
+		r.Frame(&ops)
+	}
+	frame()
+	r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(60, 60)})
+	frame()
+	frame()
+	if n := testing.AllocsPerRun(10, frame); n != 0 {
+		t.Errorf("a frame with the pointer resting on a handler allocates %v times", n)
+	}
+}

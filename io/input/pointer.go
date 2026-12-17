@@ -20,6 +20,9 @@ import (
 type pointerQueue struct {
 	hitTree []hitNode
 	areas   []areaNode
+	// hits is deliverEnterLeaveEvents' room for the handlers under a
+	// pointer, reused each frame.
+	hits []event.Tag
 
 	semantic struct {
 		idsAssigned bool
@@ -860,6 +863,7 @@ func (q *pointerQueue) deliverEnterLeaveEvents(handlers map[event.Tag]*handler, 
 	if e.Kind == pointer.Leave || e.Source != pointer.Mouse && !p.pressed && e.Kind != pointer.Press {
 		// Consider non-mouse pointers leaving when they're released.
 	} else {
+		hits = q.hits[:0]
 		cursor = q.hitTest(e.Position, func(n *hitNode) bool {
 			h, ok := handlers[n.tag]
 			if !ok {
@@ -882,10 +886,17 @@ func (q *pointerQueue) deliverEnterLeaveEvents(handlers map[event.Tag]*handler, 
 			}
 			return true
 		})
-		if !p.pressed {
+		q.hits = hits
+		// hits is the queue's room: the pointer keeps its own copy, made
+		// only when the handlers under it change.
+		hits = owned(hits, p.entered)
+		if !p.pressed && !slices.Equal(p.handlers, hits) {
 			changed = true
 			p.handlers = hits
 		}
+	}
+	if !slices.Equal(hits, p.entered) {
+		changed = true
 	}
 	// Deliver Leave events.
 	for _, k := range p.entered {
@@ -1008,6 +1019,15 @@ func (q *pointerQueue) ClipFor(area int, r image.Rectangle) image.Rectangle {
 		parent = a.parent
 	}
 	return r
+}
+
+// owned is tags as a slice of its own: was when it holds the same tags,
+// else a copy.
+func owned(tags, was []event.Tag) []event.Tag {
+	if slices.Equal(tags, was) {
+		return was
+	}
+	return slices.Clone(tags)
 }
 
 func searchTag(tags []event.Tag, tag event.Tag) (int, bool) {
