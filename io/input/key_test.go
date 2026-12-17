@@ -330,3 +330,17 @@ func assertKeyboard(t *testing.T, router *Router, expected TextInputState) {
 		t.Errorf("expected %v keyboard, got %v", expected, got)
 	}
 }
+
+func TestFocusLayoutAllocatesNothing(t *testing.T) {
+	q := new(keyQueue)
+	handlers := map[event.Tag]*handler{}
+	tags := make([]int, 8)
+	for i := range tags {
+		tag := &tags[i]
+		handlers[tag] = new(handler)
+		q.dirOrder = append(q.dirOrder, dirFocusEntry{tag: tag, bounds: image.Rect(10*(i%3), 10*(7-i), 10*(i%3)+8, 10*(7-i)+8)})
+	}
+	if n := testing.AllocsPerRun(10, func() { q.updateFocusLayout(handlers) }); n != 0 {
+		t.Errorf("updateFocusLayout allocates %v times", n)
+	}
+}
