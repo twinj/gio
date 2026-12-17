@@ -432,6 +432,7 @@ type Backend struct {
 
 	stagingBuf C.CFTypeRef
 	stagingOff int
+	readBuf    C.CFTypeRef
 
 	indexBuf *Buffer
 
@@ -603,6 +604,9 @@ func (b *Backend) Release() {
 	}
 	if b.lastCmdBuffer != 0 {
 		C.CFRelease(b.lastCmdBuffer)
+	}
+	if b.readBuf != 0 {
+		C.CFRelease(b.readBuf)
 	}
 	if b.stagingBuf != 0 {
 		C.CFRelease(b.stagingBuf)
@@ -911,6 +915,22 @@ func (b *Backend) stagingBuffer(size int) (C.CFTypeRef, int) {
 	return b.stagingBuf, off
 }
 
+// readBuffer returns a shared buffer of at least size bytes for reading
+// texture contents back. Unlike the staging buffer it is not
+// write-combined: CPU reads from write-combined memory are slow.
+func (b *Backend) readBuffer(size int) C.CFTypeRef {
+	if b.readBuf == 0 || size > len(bufferStore(b.readBuf)) {
+		if b.readBuf != 0 {
+			C.CFRelease(b.readBuf)
+		}
+		b.readBuf = C.newBuffer(b.dev, C.NSUInteger(size), C.MTLResourceStorageModeShared)
+		if b.readBuf == 0 {
+			panic(fmt.Errorf("metal: failed to allocate %d bytes of read buffer", size))
+		}
+	}
+	return b.readBuf
+}
+
 func (t *Texture) Upload(offset, size image.Point, pixels []byte, stride int) {
 	if len(pixels) == 0 {
 		return
@@ -1121,7 +1141,7 @@ func (t *Texture) ReadPixels(src image.Rectangle, pixels []byte, stride int) err
 	}
 	stageStride := sz.X * 4
 	n := sz.Y * stageStride
-	buf, off := t.backend.stagingBuffer(n)
+	buf, off := t.backend.readBuffer(n), 0
 	enc := t.backend.startBlit()
 	C.blitEncCopyTextureToBuffer(enc, t.texture, buf, C.NSUInteger(off), C.NSUInteger(stageStride), C.NSUInteger(n), msize, orig)
 	t.backend.endCmdBuffer(true)
