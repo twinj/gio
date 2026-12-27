@@ -607,6 +607,24 @@ func (q *pointerQueue) invTransform(areaIdx int, p f32.Point) f32.Point {
 	return q.areas[areaIdx].trans.Invert().Transform(p)
 }
 
+// splitScroll is clampScroll for a distance in window coordinates. The
+// distance the handler accepts is in the coordinates of its area, as
+// positions and scroll ranges are; what is left is in the window's.
+func (q *pointerQueue) splitScroll(h *handler, scroll f32.Point) (left, scrolled f32.Point) {
+	f := &h.filter.pointer
+	area := h.pointer.areaPlusOne - 1
+	if area == -1 {
+		return f.clampScroll(scroll)
+	}
+	sx, hx, _, hy, sy, _ := q.areas[area].trans.Elems()
+	if sx == 1 && sy == 1 && hx == 0 && hy == 0 {
+		return f.clampScroll(scroll)
+	}
+	linear := f32.NewAffine2D(sx, hx, 0, hy, sy, 0)
+	left, scrolled = f.clampScroll(linear.Invert().Transform(scroll))
+	return linear.Transform(left), scrolled
+}
+
 func (q *pointerQueue) hit(areaIdx int, p f32.Point) (bool, pointer.Cursor) {
 	c := pointer.CursorDefault
 	for areaIdx != -1 {
@@ -728,7 +746,7 @@ func (q *pointerQueue) Deliver(handlers map[event.Tag]*handler, areaIdx int, e p
 			if scroll == (f32.Point{}) {
 				break
 			}
-			scroll, e.Scroll = h.filter.pointer.clampScroll(scroll)
+			scroll, e.Scroll = q.splitScroll(h, scroll)
 		}
 		e.Position = q.invTransform(h.pointer.areaPlusOne-1, e.Position)
 		evts = append(evts, taggedEvent{tag: n.tag, event: e})
@@ -838,7 +856,7 @@ func (q *pointerQueue) deliverEvent(handlers map[event.Tag]*handler, p pointerIn
 			if scroll == (f32.Point{}) {
 				return evts
 			}
-			scroll, e.Scroll = f.clampScroll(scroll)
+			scroll, e.Scroll = q.splitScroll(h, scroll)
 		}
 		e := e
 		e.Position = q.invTransform(h.pointer.areaPlusOne-1, e.Position)
