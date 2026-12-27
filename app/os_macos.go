@@ -101,12 +101,6 @@ static CGFloat viewWidth(CFTypeRef viewRef) {
 	}
 }
 
-static CGFloat getScreenBackingScale(void) {
-	@autoreleasepool {
-		return [NSScreen.mainScreen backingScaleFactor];
-	}
-}
-
 static CGFloat getViewBackingScale(CFTypeRef viewRef) {
 	@autoreleasepool {
 		NSView *view = (__bridge NSView *)viewRef;
@@ -469,7 +463,9 @@ func (w *window) updateWindowMode() {
 }
 
 func (w *window) Configure(options []Option) {
-	screenScale := float32(C.getScreenBackingScale())
+	// The sizes in w.config are in pixels of the screen the window is on,
+	// which is not always the one with the keyboard focus.
+	screenScale := float32(C.getViewBackingScale(w.view))
 	cfg := configFor(screenScale)
 	cnf := w.config
 	cnf.apply(cfg, options)
@@ -568,7 +564,7 @@ func (w *window) Perform(acts system.Action) {
 		switch a {
 		case system.ActionCenter:
 			r := C.getScreenFrame(window) // the screen size of the window
-			screenScale := float32(C.getScreenBackingScale())
+			screenScale := float32(C.getViewBackingScale(w.view))
 			sz := w.config.Size.Div(int(screenScale))
 			x := (int(r.size.width) - sz.X) / 2
 			y := (int(r.size.height) - sz.Y) / 2

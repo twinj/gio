@@ -449,6 +449,38 @@ func TestPointerPriority(t *testing.T) {
 	assertScrollEvent(t, hev3[0], f32.Pt(-20, -30))
 }
 
+// A handler under a scale has its scroll distances in its own coordinates, as
+// it has positions; the rest goes on to the handlers behind it.
+func TestPointerScrollScaled(t *testing.T) {
+	outer, inner := new(int), new(int)
+	filter := func(t event.Tag, max int) event.Filter {
+		return pointer.Filter{Target: t, Kinds: pointer.Scroll, ScrollY: pointer.ScrollRange{Max: max}}
+	}
+	var ops op.Ops
+	var r Router
+	events(&r, -1, filter(outer, 100))
+	events(&r, -1, filter(inner, 40))
+	area := clip.Rect(image.Rect(0, 0, 100, 100)).Push(&ops)
+	event.Op(&ops, outer)
+	scale := op.Affine(f32.AffineId().Scale(f32.Point{}, f32.Pt(.5, .5)).Offset(f32.Pt(10, 10))).Push(&ops)
+	in := clip.Rect(image.Rect(0, 0, 100, 100)).Push(&ops)
+	event.Op(&ops, inner)
+	in.Pop()
+	scale.Pop()
+	area.Pop()
+	r.Frame(&ops)
+	r.Queue(
+		pointer.Event{Kind: pointer.Scroll, Position: f32.Pt(30, 30), Scroll: f32.Pt(0, 15)},
+		pointer.Event{Kind: pointer.Scroll, Position: f32.Pt(30, 30), Scroll: f32.Pt(0, 50)},
+	)
+	in1, out1 := events(&r, -1, filter(inner, 40)), events(&r, -1, filter(outer, 100))
+	assertEventPointerTypeSequence(t, in1, pointer.Scroll, pointer.Scroll)
+	assertEventPointerTypeSequence(t, out1, pointer.Scroll)
+	assertScrollEvent(t, in1[0], f32.Pt(0, 30))
+	assertScrollEvent(t, in1[1], f32.Pt(0, 40))
+	assertScrollEvent(t, out1[0], f32.Pt(0, 30))
+}
+
 func TestPointerEnterLeave(t *testing.T) {
 	handler1 := new(int)
 	handler2 := new(int)
