@@ -188,6 +188,13 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 					sync = true
 					continue
 				}
+				if errors.Is(err, errNoSurface) {
+					// The client is done with the frame, only nobody sees it.
+					const retry = time.Second / 4
+					w.queue.Frame(frame)
+					w.setNextFrame(time.Now().Add(retry))
+					return nil
+				}
 				w.destroyGPU()
 				if errors.Is(err, gpu.ErrDeviceLost) {
 					continue
@@ -232,6 +239,13 @@ func (w *Window) frame(frame *op.Ops, viewport image.Point) error {
 
 func (w *Window) processFrame(frame *op.Ops, ack chan<- struct{}) {
 	w.coalesced.framePending = false
+	if w.driver == nil {
+		// The window was destroyed while the client was drawing.
+		if ack != nil {
+			ack <- struct{}{}
+		}
+		return
+	}
 	wrapper := &w.decorations.Ops
 	off := op.Offset(w.lastFrame.off).Push(wrapper)
 	ops.AddCall(&wrapper.Internal, &frame.Internal, ops.PC{}, ops.PCFor(&frame.Internal))
@@ -317,6 +331,10 @@ func (w *Window) Option(opts ...Option) {
 		return
 	}
 	w.Run(func() {
+		if w.driver == nil {
+			// Destroyed while the function waited to run.
+			return
+		}
 		cnf := Config{Decorated: w.decorations.enabled}
 		for _, opt := range opts {
 			opt(w.metric, &cnf)
@@ -901,6 +919,9 @@ func (w *Window) Perform(actions system.Action) {
 		return
 	}
 	w.Run(func() {
+		if w.driver == nil {
+			return
+		}
 		w.driver.Perform(actions)
 	})
 }

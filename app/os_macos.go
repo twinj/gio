@@ -408,7 +408,16 @@ var launched = make(chan struct{})
 // cascadeTopLeftFromPoint.
 var nextTopLeft C.NSPoint
 
+// linkTimeout is short enough that the window draws again soon after the
+// display wakes, or another takes its place.
+const linkTimeout = time.Second
+
+// windowFor returns the window for a view's handle, or nil for a view that has
+// none because it is new or being deallocated.
 func windowFor(h C.uintptr_t) *window {
+	if h == 0 {
+		return nil
+	}
 	return cgo.Handle(h).Value().(*window)
 }
 
@@ -462,10 +471,19 @@ func (w *window) updateWindowMode() {
 	w.config.Decorated = style&C.NSWindowStyleMaskFullSizeContentView == 0
 }
 
+// screenScale is the scale of the screen the window is on. It is never less than
+// 1, also when the view has no window or there is no screen.
+func (w *window) screenScale() float32 {
+	if s := float32(C.getViewBackingScale(w.view)); s >= 1 {
+		return s
+	}
+	return max(w.scale, 1)
+}
+
 func (w *window) Configure(options []Option) {
 	// The sizes in w.config are in pixels of the screen the window is on,
 	// which is not always the one with the keyboard focus.
-	screenScale := float32(C.getViewBackingScale(w.view))
+	screenScale := w.screenScale()
 	cfg := configFor(screenScale)
 	cnf := w.config
 	cnf.apply(cfg, options)
@@ -564,7 +582,7 @@ func (w *window) Perform(acts system.Action) {
 		switch a {
 		case system.ActionCenter:
 			r := C.getScreenFrame(window) // the screen size of the window
-			screenScale := float32(C.getViewBackingScale(w.view))
+			screenScale := w.screenScale()
 			sz := w.config.Size.Div(int(screenScale))
 			x := (int(r.size.width) - sz.X) / 2
 			y := (int(r.size.height) - sz.Y) / 2
@@ -602,6 +620,9 @@ func (w *window) SetInputHint(_ key.InputHint) {}
 
 func (w *window) SetAnimating(anim bool) {
 	w.anim = anim
+	if w.displayLink == nil {
+		return
+	}
 	window := C.windowForView(w.view)
 	if w.anim && window != 0 && C.isMiniaturized(window) == 0 {
 		w.displayLink.Start()
@@ -623,6 +644,9 @@ func (w *window) runOnMain(f func()) {
 //export gio_onKeys
 func gio_onKeys(h C.uintptr_t, event C.CFTypeRef, cstr C.CFTypeRef, ti C.double, mods C.NSUInteger, keyDown C.bool) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	if w.keysDown == nil {
 		w.keysDown = make(map[key.Name]struct{})
 	}
@@ -662,6 +686,9 @@ func gio_onKeys(h C.uintptr_t, event C.CFTypeRef, cstr C.CFTypeRef, ti C.double,
 //export gio_onCommandBySelector
 func gio_onCommandBySelector(h C.uintptr_t) C.bool {
 	w := windowFor(h)
+	if w == nil {
+		return false
+	}
 	ev := w.cmdKeys
 	w.cmdKeys = cmdKeys{}
 	handled := false
@@ -686,6 +713,9 @@ func gio_onCommandBySelector(h C.uintptr_t) C.bool {
 //export gio_onFlagsChanged
 func gio_onFlagsChanged(h C.uintptr_t, curMods C.NSUInteger) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 
 	mods := []C.NSUInteger{C.NSControlKeyMask, C.NSAlternateKeyMask, C.NSShiftKeyMask, C.NSCommandKeyMask}
 	keys := []key.Name{key.NameCtrl, key.NameAlt, key.NameShift, key.NameCommand}
@@ -713,12 +743,18 @@ func gio_onFlagsChanged(h C.uintptr_t, curMods C.NSUInteger) {
 func gio_onText(h C.uintptr_t, cstr C.CFTypeRef) {
 	str := nsstringToString(cstr)
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	w.w.EditorInsert(str)
 }
 
 //export gio_onMouse
 func gio_onMouse(h C.uintptr_t, evt C.CFTypeRef, cdir C.int, cbtn C.NSInteger, x, y, dx, dy C.CGFloat, ti C.double, mods C.NSUInteger) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	t := time.Duration(float64(ti)*float64(time.Second) + .5)
 	xf, yf := float32(x)*w.scale, float32(y)*w.scale
 	dxf, dyf := float32(dx)*w.scale, float32(dy)*w.scale
@@ -773,6 +809,9 @@ func gio_onMouse(h C.uintptr_t, evt C.CFTypeRef, cdir C.int, cbtn C.NSInteger, x
 //export gio_onFileDrop
 func gio_onFileDrop(h C.uintptr_t, paths C.CFTypeRef, count C.NSUInteger, x, y C.CGFloat) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	files := make([]string, 0, int(count))
 	for i := range int(count) {
 		if path := nsstringToString(C.fileDropPath(paths, C.NSUInteger(i))); path != "" {
@@ -788,12 +827,18 @@ func gio_onFileDrop(h C.uintptr_t, paths C.CFTypeRef, count C.NSUInteger, x, y C
 //export gio_onDraw
 func gio_onDraw(h C.uintptr_t) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	w.draw()
 }
 
 //export gio_onFocus
 func gio_onFocus(h C.uintptr_t, focus C.int) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	w.SetCursor(w.cursor)
 	w.config.Focused = focus == 1
 	w.ProcessEvent(ConfigEvent{Config: w.config})
@@ -802,13 +847,21 @@ func gio_onFocus(h C.uintptr_t, focus C.int) {
 //export gio_onChangeScreen
 func gio_onChangeScreen(h C.uintptr_t, did uint64) {
 	w := windowFor(h)
-	w.displayLink.SetDisplayID(did)
+	if w == nil {
+		return
+	}
+	if w.displayLink != nil {
+		w.displayLink.SetDisplayID(did)
+	}
 	C.setNeedsDisplay(w.view)
 }
 
 //export gio_hasMarkedText
 func gio_hasMarkedText(h C.uintptr_t) C.int {
 	w := windowFor(h)
+	if w == nil {
+		return 0
+	}
 	state := w.w.EditorState()
 	if state.compose.Start != -1 {
 		return 1
@@ -819,6 +872,9 @@ func gio_hasMarkedText(h C.uintptr_t) C.int {
 //export gio_markedRange
 func gio_markedRange(h C.uintptr_t) C.NSRange {
 	w := windowFor(h)
+	if w == nil {
+		return C.NSMakeRange(C.NSNotFound, 0)
+	}
 	state := w.w.EditorState()
 	rng := state.compose
 	start, end := rng.Start, rng.End
@@ -835,6 +891,9 @@ func gio_markedRange(h C.uintptr_t) C.NSRange {
 //export gio_selectedRange
 func gio_selectedRange(h C.uintptr_t) C.NSRange {
 	w := windowFor(h)
+	if w == nil {
+		return C.NSMakeRange(C.NSNotFound, 0)
+	}
 	state := w.w.EditorState()
 	rng := state.Selection
 	start, end := rng.Start, rng.End
@@ -851,12 +910,18 @@ func gio_selectedRange(h C.uintptr_t) C.NSRange {
 //export gio_unmarkText
 func gio_unmarkText(h C.uintptr_t) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	w.w.SetComposingRegion(key.Range{Start: -1, End: -1})
 }
 
 //export gio_setMarkedText
 func gio_setMarkedText(h C.uintptr_t, cstr C.CFTypeRef, selRange C.NSRange, replaceRange C.NSRange) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	str := nsstringToString(cstr)
 	state := w.w.EditorState()
 	rng := state.compose
@@ -897,6 +962,9 @@ func gio_setMarkedText(h C.uintptr_t, cstr C.CFTypeRef, selRange C.NSRange, repl
 //export gio_substringForProposedRange
 func gio_substringForProposedRange(h C.uintptr_t, crng C.NSRange, actual C.NSRangePointer) C.CFTypeRef {
 	w := windowFor(h)
+	if w == nil {
+		return 0
+	}
 	state := w.w.EditorState()
 	start, end := state.Snippet.Start, state.Snippet.End
 	if start > end {
@@ -918,6 +986,9 @@ func gio_substringForProposedRange(h C.uintptr_t, crng C.NSRange, actual C.NSRan
 //export gio_insertText
 func gio_insertText(h C.uintptr_t, cstr C.CFTypeRef, crng C.NSRange) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	str := nsstringToString(cstr)
 	// macOS IME in some cases calls insertText for command keys such as backspace
 	// instead of doCommandBySelector.
@@ -956,6 +1027,9 @@ func gio_characterIndexForPoint(h C.uintptr_t, p C.NSPoint) C.NSUInteger {
 //export gio_firstRectForCharacterRange
 func gio_firstRectForCharacterRange(h C.uintptr_t, crng C.NSRange, actual C.NSRangePointer) C.NSRect {
 	w := windowFor(h)
+	if w == nil {
+		return C.NSRect{}
+	}
 	state := w.w.EditorState()
 	sel := state.Selection
 	u16start := state.UTF16Index(sel.Start)
@@ -1045,6 +1119,9 @@ func configFor(scale float32) unit.Metric {
 //export gio_onAttached
 func gio_onAttached(h C.uintptr_t, attached C.int) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	if attached != 0 {
 		layer := C.layerForView(w.view)
 		w.ProcessEvent(AppKitViewEvent{View: uintptr(w.view), Layer: uintptr(layer)})
@@ -1057,6 +1134,9 @@ func gio_onAttached(h C.uintptr_t, attached C.int) {
 //export gio_onDestroy
 func gio_onDestroy(h C.uintptr_t) {
 	w := windowFor(h)
+	if w == nil {
+		return
+	}
 	w.ProcessEvent(DestroyEvent{})
 	w.displayLink.Close()
 	w.displayLink = nil
@@ -1067,6 +1147,9 @@ func gio_onDestroy(h C.uintptr_t) {
 //export gio_onCloseRequest
 func gio_onCloseRequest(h C.uintptr_t) C.int {
 	w := windowFor(h)
+	if w == nil {
+		return 1
+	}
 	e := &ClosingEvent{}
 	w.ProcessEvent(e)
 	if e.abort {
@@ -1135,7 +1218,7 @@ func (w *window) init(customRenderer bool) error {
 	}
 	scale := float32(C.getViewBackingScale(view))
 	w.scale = scale
-	dl, err := newDisplayLink(func() {
+	w.displayLink = newDisplayLink(func() {
 		select {
 		case w.redraw <- struct{}{}:
 		default:
@@ -1145,11 +1228,6 @@ func (w *window) init(customRenderer bool) error {
 			C.setNeedsDisplay(w.view)
 		})
 	})
-	w.displayLink = dl
-	if err != nil {
-		C.CFRelease(view)
-		return err
-	}
 	C.gio_viewSetHandle(view, C.uintptr_t(cgo.NewHandle(w)))
 	w.view = view
 	return nil

@@ -21,6 +21,10 @@ import (
 // longer match the window.
 var errOutOfDate = errors.New("app: GPU surface out of date")
 
+// errNoSurface is reported when there is nothing to draw on for now, such as
+// when there is no screen. The frame is skipped and a later one tried.
+var errNoSurface = errors.New("app: no GPU surface")
+
 // Config describes a Window configuration.
 type Config struct {
 	// Size is the window dimensions (Width, Height).

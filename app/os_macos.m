@@ -226,6 +226,9 @@ static void handleMouse(GioView *view, NSEvent *event, int typ, CGFloat dx, CGFl
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range
                                                 actualRange:(NSRangePointer)actualRange {
 	NSString *str = CFBridgingRelease(gio_substringForProposedRange(self.handle, range, actualRange));
+	if (str == nil) {
+		return nil;
+	}
 	return [[NSAttributedString alloc] initWithString:str attributes:nil];
 }
 - (void)insertText:(id)string
@@ -255,7 +258,10 @@ static void handleMouse(GioView *view, NSEvent *event, int typ, CGFloat dx, CGFl
 	gio_onDraw(self.handle);
 }
 - (void)dealloc {
-	gio_onDestroy(self.handle);
+	uintptr_t h = self.handle;
+	// The handle is gone after this, but AppKit may still call the view.
+	self.handle = 0;
+	gio_onDestroy(h);
 }
 - (BOOL) becomeFirstResponder {
 	gio_onFocus(self.handle, 1);
@@ -281,14 +287,22 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef dl, const CVTimeStamp *inNo
 }
 
 CFTypeRef gio_createDisplayLink(void) {
-	CVDisplayLinkRef dl;
-	CVDisplayLinkCreateWithActiveCGDisplays(&dl);
+	// No display is active when the screen is asleep.
+	uint32_t displays = 0;
+	if (CGGetActiveDisplayList(0, NULL, &displays) != kCGErrorSuccess || displays == 0) {
+		return NULL;
+	}
+	CVDisplayLinkRef dl = NULL;
+	if (CVDisplayLinkCreateWithActiveCGDisplays(&dl) != kCVReturnSuccess || dl == NULL) {
+		return NULL;
+	}
 	CVDisplayLinkSetOutputCallback(dl, displayLinkCallback, nil);
 	return dl;
 }
 
 int gio_startDisplayLink(CFTypeRef dl) {
-	return CVDisplayLinkStart((CVDisplayLinkRef)dl);
+	CVReturn res = CVDisplayLinkStart((CVDisplayLinkRef)dl);
+	return res == kCVReturnDisplayLinkAlreadyRunning ? kCVReturnSuccess : res;
 }
 
 int gio_stopDisplayLink(CFTypeRef dl) {
@@ -299,8 +313,8 @@ void gio_releaseDisplayLink(CFTypeRef dl) {
 	CVDisplayLinkRelease((CVDisplayLinkRef)dl);
 }
 
-void gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did) {
-	CVDisplayLinkSetCurrentCGDisplay((CVDisplayLinkRef)dl, (CGDirectDisplayID)did);
+int gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did) {
+	return CVDisplayLinkSetCurrentCGDisplay((CVDisplayLinkRef)dl, (CGDirectDisplayID)did);
 }
 
 void gio_hideCursor() {

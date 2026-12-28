@@ -253,8 +253,9 @@ void gio_releaseDisplayLink(CFTypeRef dlref) {
 	CFRelease(dlref);
 }
 
-void gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did) {
+int gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did) {
 	// Nothing to do on iOS.
+	return 0;
 }
 
 void gio_hideCursor() {

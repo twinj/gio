@@ -10,7 +10,7 @@ __attribute__ ((visibility ("hidden"))) CFTypeRef gio_createDisplayLink(void);
 __attribute__ ((visibility ("hidden"))) void gio_releaseDisplayLink(CFTypeRef dl);
 __attribute__ ((visibility ("hidden"))) int gio_startDisplayLink(CFTypeRef dl);
 __attribute__ ((visibility ("hidden"))) int gio_stopDisplayLink(CFTypeRef dl);
-__attribute__ ((visibility ("hidden"))) void gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did);
+__attribute__ ((visibility ("hidden"))) int gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did);
 __attribute__ ((visibility ("hidden"))) void gio_hideCursor();
 __attribute__ ((visibility ("hidden"))) void gio_showCursor();
 __attribute__ ((visibility ("hidden"))) void gio_setCursor(NSUInteger curID);
@@ -42,7 +42,6 @@ static CFTypeRef newNSString(unichar *chars, NSUInteger length) {
 import "C"
 
 import (
-	"errors"
 	"runtime/cgo"
 	"sync"
 	"sync/atomic"
@@ -58,6 +57,11 @@ import (
 // display link running for a while after being stopped to avoid the thread
 // start/stop overhead and because the CVDisplayLink sometimes fails to
 // start, stop and start again within a short duration.
+//
+// The system has no display link to give while there is no active display,
+// such as when the screen is asleep or unplugged, and one it gave earlier may
+// fall silent. Neither is an error: the goroutine makes a new link once there
+// is a display again.
 type displayLink struct {
 	callback func()
 	// states is for starting or stopping the display link.
@@ -67,12 +71,34 @@ type displayLink struct {
 	// dids receives the display id when the callback owner is moved
 	// to a different screen.
 	dids chan uint64
-	// running tracks the desired state of the link. running is accessed
-	// with atomic.
-	running uint32
+	// running tracks the desired state of the link.
+	running atomic.Bool
+	// ticks counts the callbacks from the system.
+	ticks atomic.Uint64
 }
 
-// displayLinks maps CFTypeRefs to *displayLinks.
+// linkDriver is the system's display links. Links are CFTypeRefs.
+type linkDriver struct {
+	// create returns 0 when there is no display to link to.
+	create func() uintptr
+	// start and setDisplay report whether they succeeded.
+	start      func(dl uintptr) bool
+	stop       func(dl uintptr)
+	release    func(dl uintptr)
+	setDisplay func(dl uintptr, did uint64) bool
+}
+
+var systemLinks = linkDriver{
+	create:  func() uintptr { return uintptr(C.gio_createDisplayLink()) },
+	start:   func(dl uintptr) bool { return C.gio_startDisplayLink(C.CFTypeRef(dl)) == 0 },
+	stop:    func(dl uintptr) { C.gio_stopDisplayLink(C.CFTypeRef(dl)) },
+	release: func(dl uintptr) { C.gio_releaseDisplayLink(C.CFTypeRef(dl)) },
+	setDisplay: func(dl uintptr, did uint64) bool {
+		return C.gio_setDisplayLinkDisplay(C.CFTypeRef(dl), C.uint64_t(did)) == 0
+	},
+}
+
+// displayLinks maps links to *displayLinks.
 var displayLinks sync.Map
 
 func isMainThread() bool {
@@ -120,34 +146,80 @@ func stringToNSString(str string) C.CFTypeRef {
 	return C.newNSString(chars, C.NSUInteger(len(u16)))
 }
 
-func newDisplayLink(callback func()) (*displayLink, error) {
+func newDisplayLink(callback func()) *displayLink {
+	return newDisplayLinkFrom(systemLinks, linkTimeout, callback)
+}
+
+// newDisplayLinkFrom replaces a link that has been silent for timeout after it
+// was started, and waits as long between attempts to get one. A zero timeout
+// is for a system where links are always there.
+func newDisplayLinkFrom(links linkDriver, timeout time.Duration, callback func()) *displayLink {
 	d := &displayLink{
 		callback: callback,
 		done:     make(chan struct{}),
 		states:   make(chan bool),
 		dids:     make(chan uint64),
 	}
-	dl := C.gio_createDisplayLink()
-	if dl == 0 {
-		return nil, errors.New("app: failed to create display link")
-	}
-	go d.run(dl)
-	return d, nil
+	go d.run(links, links.create(), timeout)
+	return d
 }
 
-func (d *displayLink) run(dl C.CFTypeRef) {
-	defer C.gio_releaseDisplayLink(dl)
-	displayLinks.Store(dl, d)
-	defer displayLinks.Delete(dl)
+// run owns dl, which is 0 while there is none.
+func (d *displayLink) run(links linkDriver, dl uintptr, timeout time.Duration) {
+	var (
+		started bool
+		did     uint64 // the display to link to, 0 for any.
+		seen    uint64 // ticks at the latest check.
+	)
+	drop := func() {
+		if dl == 0 {
+			return
+		}
+		displayLinks.Delete(dl)
+		if started {
+			links.stop(dl)
+			started = false
+		}
+		links.release(dl)
+		dl = 0
+	}
+	defer drop()
+	if dl != 0 {
+		displayLinks.Store(dl, d)
+	}
+	// begin starts the link, if there is a display for it.
+	begin := func() {
+		if started {
+			return
+		}
+		if dl == 0 {
+			if dl = links.create(); dl == 0 {
+				return
+			}
+			displayLinks.Store(dl, d)
+			if did != 0 {
+				// If it fails, the link stays on the display it was made for.
+				links.setDisplay(dl, did)
+			}
+		}
+		if started = links.start(dl); !started {
+			drop()
+		}
+	}
 	var stopTimer *time.Timer
 	var tchan <-chan time.Time
-	started := false
+	// check runs while the link is wanted.
+	check := time.NewTicker(max(timeout, 1))
+	check.Stop()
+	defer check.Stop()
 	for {
 		select {
 		case <-tchan:
 			tchan = nil
-			started = false
-			C.gio_stopDisplayLink(dl)
+			if started {
+				started = false
+				links.stop(dl)
+			}
 		case start := <-d.states:
 			switch {
 			case !start && tchan == nil:
@@ -162,20 +234,39 @@ func (d *displayLink) run(dl C.CFTypeRef) {
 					stopTimer.Reset(stopTimeout)
 				}
 				tchan = stopTimer.C
-				atomic.StoreUint32(&d.running, 0)
+				d.running.Store(false)
+				check.Stop()
 			case start:
 				if tchan != nil && !stopTimer.Stop() {
 					<-tchan
 				}
 				tchan = nil
-				atomic.StoreUint32(&d.running, 1)
-				if !started {
-					started = true
-					C.gio_startDisplayLink(dl)
+				if !d.running.Swap(true) && timeout > 0 {
+					seen = d.ticks.Load()
+					check.Reset(timeout)
+				}
+				begin()
+			}
+		case <-check.C:
+			if !d.running.Load() {
+				break
+			}
+			if now := d.ticks.Load(); now != seen {
+				seen = now
+				break
+			}
+			// The display is asleep or gone. Try a new link, and keep the
+			// client going meanwhile, if slowly.
+			drop()
+			begin()
+			d.callback()
+		case did = <-d.dids:
+			if dl != 0 && did != 0 && !links.setDisplay(dl, did) {
+				drop()
+				if d.running.Load() {
+					begin()
 				}
 			}
-		case did := <-d.dids:
-			C.gio_setDisplayLinkDisplay(dl, C.uint64_t(did))
 		case <-d.done:
 			return
 		}
@@ -200,13 +291,18 @@ func (d *displayLink) SetDisplayID(did uint64) {
 
 //export gio_onFrameCallback
 func gio_onFrameCallback(ref C.CFTypeRef) {
-	d, exists := displayLinks.Load(ref)
+	onDisplayLink(uintptr(ref))
+}
+
+func onDisplayLink(dl uintptr) {
+	v, exists := displayLinks.Load(dl)
 	if !exists {
 		return
 	}
-	dl := d.(*displayLink)
-	if atomic.LoadUint32(&dl.running) != 0 {
-		dl.callback()
+	d := v.(*displayLink)
+	d.ticks.Add(1)
+	if d.running.Load() {
+		d.callback()
 	}
 }
 

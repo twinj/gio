@@ -114,11 +114,14 @@ func (c *mtlContext) RenderTarget() (gpu.RenderTarget, error) {
 	}
 	c.drawable = C.nextDrawable(c.layer)
 	if c.drawable == 0 {
-		return nil, errors.New("metal: [CAMetalLayer nextDrawable] failed")
+		// The layer has nothing to draw on for now.
+		return nil, errNoSurface
 	}
 	c.texture = C.drawableTexture(c.drawable)
 	if c.texture == 0 {
-		return nil, errors.New("metal: CADrawable.texture is nil")
+		C.CFRelease(c.drawable)
+		c.drawable = 0
+		return nil, errNoSurface
 	}
 	return gpu.MetalRenderTarget{
 		Texture: uintptr(c.texture),
